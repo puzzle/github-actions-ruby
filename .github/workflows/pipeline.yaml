@@ -111,7 +111,7 @@ jobs:
       reuse_images: ${{ steps.target.outputs.reuse_images }}
       kustomization: ${{ steps.target.outputs.kustomization }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           filter: blob:none
@@ -180,10 +180,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.target.result == 'success' && needs.target.outputs.sha || '' }}
-      - uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           bundler-cache: true
       # The app's locked rubocop, so CI enforces exactly what developers run.
@@ -216,10 +216,10 @@ jobs:
       RAILS_TEST_DB_PASSWORD: 'postgres'
       RAILS_ENV: 'test'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.target.result == 'success' && needs.target.outputs.sha || '' }}
-      - uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           bundler-cache: true
       - name: Install required libraries
@@ -243,13 +243,13 @@ jobs:
         run: |
           echo "host=${IMAGE%%/*}" >> "${GITHUB_OUTPUT}"
           echo "api=${REGISTRY_API:-https://${IMAGE%%/*}/api/v2.0}" >> "${GITHUB_OUTPUT}"
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ steps.registry.outputs.host }}
           username: ${{ secrets.REGISTRY_USERNAME }}
           password: ${{ secrets.REGISTRY_TOKEN }}
       # network=host: builds can reach registries on the runner's localhost (used when testing with act).
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: network=host
       # The image does not contain anything environment-specific, so an image which was already built
@@ -296,11 +296,11 @@ jobs:
             fi
           done
           echo "No image of this commit found, building it."
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !steps.existing.outputs.reused }}
         with:
           ref: ${{ needs.target.outputs.sha }}
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         if: ${{ !steps.existing.outputs.reused }}
         with:
           context: .
@@ -363,10 +363,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.target.outputs.sha }}
-      - uses: anchore/sbom-action@v0
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           format: cyclonedx-json
           output-file: sbom.json

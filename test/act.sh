@@ -27,7 +27,7 @@ act_in() { # <dir> <event> <event json> [act args...]: act with the shared workf
   echo "${payload}" > "${work}/event.json"
   (cd "${dir}" && act "${event}" --eventpath "${work}/event.json" --bind --pull=false \
     --local-repository "puzzle/github-actions-ruby@v1=${root}" \
-    --local-repository "actions/checkout@v7=${root}/test/checkout" \
+    --local-repository "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1=${root}/test/checkout" \
     -P ubuntu-latest=catthehacker/ubuntu:act-24.04 -P ubuntu-24.04=catthehacker/ubuntu:act-24.04 \
     "$@") > "${work}/act.log" 2>&1
 }

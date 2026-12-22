@@ -1,0 +1,7 @@
+# Bumps the actions pinned in pipeline.yaml (commit SHA plus version comment).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
