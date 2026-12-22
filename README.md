@@ -78,8 +78,17 @@ All inputs, with defaults, are documented in [`pipeline.yaml`](.github/workflows
 
 ## Releasing
 
-Callers pin `@v1`. The workflow receives registry and deployment credentials, so move `v1`
-only through reviewed changes (protect the tag), or pin callers to a commit SHA.
+Callers pin `@v1`. The workflow receives registry and deployment credentials, so the
+[ruleset "Release tags"](https://github.com/puzzle/github-actions-ruby/rules/30235849) blocks
+moving and deleting `v*` tags for everyone, admins included. To move `v1` to `main`, after
+`test/act.sh` passed:
+
+```sh
+rules=repos/puzzle/github-actions-ruby/rulesets/30235849
+gh api -X PUT "${rules}" -f enforcement=disabled
+git tag -fa v1 -m v1 main && git push --force origin v1
+gh api -X PUT "${rules}" -f enforcement=active
+```
 
 ## Testing
 
