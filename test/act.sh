@@ -4,8 +4,7 @@
 # deployment repository, and checks what each run did.
 #
 #   test/act.sh                  # all scenarios
-#   test/act.sh <app>[=<test command>]...   # additionally lint and test real apps (their test-on-pr.yaml);
-#                                          # the test command stands in for the app's TEST_COMMAND variable
+#   test/act.sh <app>...         # additionally lint and test real apps (their test-on-pr.yaml)
 #
 # Needs act, docker, git, python3, jq, rsync. Ports 5000 (registry) and 5001 (Harbor mock).
 set -euo pipefail
@@ -37,9 +36,6 @@ act_run() { # <event> <event json> [act args...]: act in the fixture app
   shift 2
   act_in "${work}/app" "${event}" "${payload}" \
     --container-options "-v ${work}:${work}" \
-    --var "IMAGE=${registry}/decidim/fixture-{environment}-rails" \
-    --var 'KUSTOMIZATION=deployments/fixture-{environment}/kustomization.yaml' \
-    --var "CONFIG_REPO=file://${work}/deployments.git" \
     --var "TEST_COMMAND=${TEST_COMMAND:-ruby -c app.rb}" \
     --secret REGISTRY_USERNAME=robot --secret REGISTRY_TOKEN=secret --secret REPOSITORY_TOKEN=token \
     "$@" || status=$?
@@ -93,9 +89,14 @@ git clone -q "${work}/origin.git" "${work}/app"
 cp -R "${root}/test/app/." "${work}/app/"
 mkdir -p "${work}/app/.github/workflows"
 cp "${callers}/deploy.yaml" "${callers}/test-on-pr.yaml" "${work}/app/.github/workflows/"
-# The fixture has no database to prepare, and Harbor's API is the mock.
-sed -i -e 's/setup_command: .*/setup_command: "true"/' \
-  -e 's|^\( *\)image: .*|&\n\1registry_api: http://localhost:5001/api/v2.0|' "${work}/app/.github/workflows/"*.yaml
+# The callers' hardcoded targets become the local registry, Harbor mock and deployment repository.
+# The fixture has no database to prepare, and each scenario sets its test command.
+# shellcheck disable=SC2016 # ${{ vars.TEST_COMMAND }} is a literal for act
+sed -i -e '/test_command:/d' \
+  -e 's|^\( *\)setup_command: .*|\1setup_command: "true"\n\1test_command: ${{ vars.TEST_COMMAND }}|' \
+  -e "s|^\( *\)image: .*|\1image: ${registry}/decidim/fixture-{environment}-rails\n\1registry_api: http://localhost:5001/api/v2.0|" \
+  -e 's|^\( *\)kustomization: .*|\1kustomization: deployments/fixture-{environment}/kustomization.yaml|' \
+  -e "s|^\( *\)config_repo: .*|\1config_repo: file://${work}/deployments.git|" "${work}/app/.github/workflows/"*.yaml
 git -C "${work}/app" add . && git -C "${work}/app" commit -qm 'Fixture app' && git -C "${work}/app" push -q origin master
 git -C "${work}/app" switch -qc feature/x && git -C "${work}/app" commit -q --allow-empty -m 'Feature' \
   && git -C "${work}/app" push -q origin feature/x && git -C "${work}/app" switch -q master
@@ -178,15 +179,14 @@ check 'lint passed' ran '✅  Success - Main rubocop --format github'
 check 'tests passed' ran '✅  Success - Main Run tests'
 check 'nothing built or deployed' bash -c "! grep -q '⭐ Run Main Determine' '${work}/act.log' && ! grep -q '⭐ Run Main docker/' '${work}/act.log'"
 
-for arg in "$@"; do
-  app="${arg%%=*}"
-  test_command="$([[ "${arg}" == *=* ]] && echo "${arg#*=}" || true)"
+for app in "$@"; do
+  name="$(basename "$(dirname "${app}")")"
   scenario "Real app ${app}: lint and test (test-on-pr.yaml)"
-  copy="${work}/real-$(basename "$(dirname "${app}")")"
+  copy="${work}/real-${name}"
   rsync -a --exclude .bundle --exclude vendor/bundle --exclude node_modules --exclude tmp --exclude log --exclude public/packs "${app}/" "${copy}/"
   act_in "${copy}" pull_request '{"pull_request": {"head": {"ref": "x"}, "base": {"ref": "master"}}, "repository": {"default_branch": "master"}}' \
-    --workflows .github/workflows/test-on-pr.yaml ${test_command:+--var "TEST_COMMAND=${test_command}"} || true
-  cp "${work}/act.log" "${work}/app-$(basename "$(dirname "${app}")").log"
+    --workflows .github/workflows/test-on-pr.yaml || true
+  cp "${work}/act.log" "${work}/app-${name}.log"
   check 'lint passed' ran '✅  Success - Main rubocop --format github'
   check 'tests passed' ran '✅  Success - Main Run tests'
 done

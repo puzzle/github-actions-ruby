@@ -40,10 +40,10 @@ jobs:
       environment: ${{ inputs.environment || 'dev' }}
       ref: ${{ inputs.ref }}
       lint_and_test: ${{ github.event_name == 'push' || inputs.lint_and_test }}
-      image: ${{ vars.IMAGE }}
-      kustomization: ${{ vars.KUSTOMIZATION }}
-      config_repo: ${{ vars.CONFIG_REPO }}
-      test_command: ${{ vars.TEST_COMMAND }}
+      image: harbor.puzzle.ch/decidim/stzh-{environment}-rails
+      kustomization: deployments/pitc-decidim-stzh-{environment}/kustomization.yaml
+      config_repo: https://gitlab.puzzle.ch/pitc_ruby/deployments/decidim.git
+      setup_command: bundle exec rails db:create db:migrate data:migrate
     secrets:
       REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
       REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
@@ -54,20 +54,14 @@ Pull requests: the same `uses:` without `environment`, secrets or deployment inp
 Pass secrets by name: `secrets: inherit` does not cross organizations.
 
 The Decidim apps ([decidim-zuerich](https://github.com/puzzle/decidim-zuerich),
-[decidim-ocl](https://github.com/stadtluzern/decidim-ocl)) use identical callers; only their
-repository variables and secrets differ:
-
-| Variable | Example |
-| --- | --- |
-| `IMAGE` | `harbor.puzzle.ch/decidim/stzh-{environment}-rails` |
-| `KUSTOMIZATION` | `deployments/pitc-decidim-stzh-{environment}/kustomization.yaml` |
-| `CONFIG_REPO` | `https://gitlab.puzzle.ch/pitc_ruby/deployments/decidim.git` |
-| `TEST_COMMAND` | optional, default `bundle exec rspec` |
+[decidim-ocl](https://github.com/stadtluzern/decidim-ocl)) use the same callers; they differ
+only in the app name in `image` and `kustomization`, and decidim-ocl sets
+`test_command: bundle exec rails test` (default `bundle exec rspec`). Repository secrets:
 
 | Secret | |
 | --- | --- |
 | `REGISTRY_USERNAME`, `REGISTRY_TOKEN` | Harbor robot with push and **Artifact: Create** (for the copy) |
-| `REPOSITORY_TOKEN` | write access to `CONFIG_REPO` |
+| `REPOSITORY_TOKEN` | write access to the deployment repository (`config_repo`) |
 
 All inputs, with defaults, are documented in [`pipeline.yaml`](.github/workflows/pipeline.yaml).
 
@@ -87,8 +81,9 @@ lint and test, hotfix deployment, pull request.
 ```sh
 test/act.sh                                    # fixture scenarios
 test/act.sh ../decidim/stzh/deployment-strategy \
-  '../decidim/stlu/deployment-strategy=bundle exec rails test'   # plus lint and test of real apps
+  ../decidim/stlu/deployment-strategy          # plus lint and test of real apps
 ```
 
 `CALLERS=<dir>` points at the caller workflows to test (default: the decidim-zuerich checkout
-next to this repository).
+next to this repository). Their `image`, `kustomization` and `config_repo` are rewritten to the
+local registry and deployment repository.
