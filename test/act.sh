@@ -203,10 +203,25 @@ check 'refused' ran "fixture-dev-rails:1.0.0 exists but was built from ${sha}, n
 check 'nothing built' not_ran docker/build-push-action
 check 'tag not written' not_ran 'Write the image tag'
 
+scenario 'Deploy while the deployment repository rejects the first push: retried'
+cat > "${work}/deployments.git/hooks/pre-receive" <<EOF
+#!/bin/sh
+[ -e "${work}/reject-push-once" ] && rm "${work}/reject-push-once" && echo 'rejected once' && exit 1
+exit 0
+EOF
+chmod +x "${work}/deployments.git/hooks/pre-receive"
+touch "${work}/reject-push-once"
+dispatch dev hotfix/y false || true
+cp "${work}/act.log" "${work}/9-push-retry.log"
+check 'run succeeded' succeeded
+check 'first push rejected' test ! -e "${work}/reject-push-once"
+check 'push retried' ran 'Push rejected, retrying.'
+check 'DEV deploys the hotfix' test "$(deployed dev)" == "git-${hotfix_sha}"
+
 scenario 'Pull request: only lint and test'
 act_run pull_request "$(jq -n '{pull_request: {head: {ref: "feature/x"}, base: {ref: "master"}}, repository: {default_branch: "master"}}')" \
   --workflows .github/workflows/test-on-pr.yaml || true
-cp "${work}/act.log" "${work}/9-pr.log"
+cp "${work}/act.log" "${work}/10-pr.log"
 check 'run succeeded' succeeded
 check 'lint passed' ran '✅  Success - Main bundle exec rubocop --format github'
 check 'tests passed' ran '✅  Success - Main Run tests'

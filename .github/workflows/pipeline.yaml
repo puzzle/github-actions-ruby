@@ -352,8 +352,13 @@ jobs:
           git config user.name "GitHub Actions image updater"
           git config user.email "robot@puzzle.ch"
           git commit --quiet -am "[CI] Update ${IMAGE_NAME} in ${FILE} from '${old_tag}' to '${NEW_TAG}'"
-          git pull --quiet --rebase origin "${REPO_BRANCH}"
-          git push --quiet origin "HEAD:${REPO_BRANCH}"
+          # Several apps push to the deployment repository; one may push between our pull and push.
+          for attempt in 1 2 3; do
+            git pull --quiet --rebase origin "${REPO_BRANCH}" && git push --quiet origin "HEAD:${REPO_BRANCH}" && break
+            (( attempt < 3 )) || exit 1
+            echo "Push rejected, retrying."
+            sleep 5
+          done
           echo "${FILE}: ${old_tag} -> ${NEW_TAG}"
 
   # What each environment runs, for Dependency-Track: project <sbom_project or repository name>, version <environment>.
