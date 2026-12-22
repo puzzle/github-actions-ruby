@@ -172,6 +172,7 @@ check 'run succeeded' succeeded
 check 'lint and tests checked out the hotfix' bash -c "grep -q '/lint *\].*checked out ${hotfix_sha}' '${work}/act.log' && grep -q '/test *\].*checked out ${hotfix_sha}' '${work}/act.log'"
 check 'image of the hotfix built' in_registry prod "git-${hotfix_sha}"
 check 'image labelled with the hotfix commit' bash -c "docker run --rm --network host gcr.io/go-containerregistry/crane config ${registry}/decidim/fixture-prod-rails:git-${hotfix_sha} | grep -q '\"org.opencontainers.image.revision\":\"${hotfix_sha}\"'"
+check 'image built with the hotfix ref' bash -c "docker run --rm --network host gcr.io/go-containerregistry/crane config ${registry}/decidim/fixture-prod-rails:git-${hotfix_sha} | grep -q '\"build.ref\":\"hotfix/y\"'"
 check 'PROD deploys the hotfix' test "$(deployed prod)" == "git-${hotfix_sha}"
 
 with_tag() { # <tag> <dispatch args...>: dispatch with the caller's image_tag set

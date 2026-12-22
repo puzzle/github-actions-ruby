@@ -1,4 +1,6 @@
 FROM busybox
 ARG GITHUB_SHA
+ARG GITHUB_REF_NAME
+LABEL build.ref="${GITHUB_REF_NAME}"
 COPY app.rb /app/
 RUN echo "${GITHUB_SHA}" > /app/REVISION
