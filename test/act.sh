@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Runs pipeline.yaml with act (https://github.com/nektos/act) through the callers of the
-# Decidim apps, against a fixture app, a local registry, a Harbor API mock and a local
-# deployment repository, and checks what each run did.
+# Decidim apps, against a fixture app, a local registry, a mock of the Harbor and
+# Dependency-Track APIs and a local deployment repository, and checks what each run did.
 #
 #   test/act.sh                  # all scenarios
 #   test/act.sh <app>...         # additionally lint and test real apps (their test-on-pr.yaml)
 #
-# Needs act, docker, git, python3, jq, rsync. Ports 5000 (registry) and 5001 (Harbor mock).
+# Needs act, docker, git, python3, jq, rsync. Ports 5000 (registry) and 5001 (API mock).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -38,6 +38,7 @@ act_run() { # <event> <event json> [act args...]: act in the fixture app
     --container-options "-v ${work}:${work}" \
     --var "TEST_COMMAND=${TEST_COMMAND:-ruby -c app.rb}" \
     --secret REGISTRY_USERNAME=robot --secret REGISTRY_TOKEN=secret --secret REPOSITORY_TOKEN=token \
+    --secret DEPENDENCY_TRACK_URL=http://localhost:5001/api/v1/bom --secret DEPENDENCY_TRACK_API_KEY=key \
     "$@" || status=$?
   git -C "${work}/app" checkout --quiet master  # the checkout stand-in may have detached the bound workspace
   return "${status}"
@@ -67,12 +68,12 @@ ran() { grep -q "$1" "${work}/act.log"; }
 not_ran() { ! grep -q "⭐ Run Main $1" "${work}/act.log"; }
 succeeded() { grep -q '🏁  Job succeeded' "${work}/act.log" && ! grep -q '🏁  Job failed' "${work}/act.log"; }
 
-# Registry, Harbor mock and the deployment repository
+# Registry, API mock and the deployment repository
 docker rm -f act-pipeline-registry > /dev/null 2>&1 || true
 docker run -d --name act-pipeline-registry -p 5000:5000 registry:2 > /dev/null
-python3 "${root}/test/harbor_mock.py" "${registry}" "${work}/harbor.log" 5001 &
+python3 "${root}/test/api_mock.py" "${registry}" "${work}/mock.log" 5001 &
 mock_pid=$!
-touch "${work}/harbor.log"
+touch "${work}/mock.log"
 
 git init -q --bare --initial-branch=main "${work}/deployments.git"
 git clone -q "${work}/deployments.git" "${work}/deployments"
@@ -89,7 +90,7 @@ git clone -q "${work}/origin.git" "${work}/app"
 cp -R "${root}/test/app/." "${work}/app/"
 mkdir -p "${work}/app/.github/workflows"
 cp "${callers}/deploy.yaml" "${callers}/test-on-pr.yaml" "${work}/app/.github/workflows/"
-# The callers' hardcoded targets become the local registry, Harbor mock and deployment repository.
+# The callers' hardcoded targets become the local registry, API mock and deployment repository.
 # The fixture has no database to prepare, and each scenario sets its test command.
 # shellcheck disable=SC2016 # ${{ vars.TEST_COMMAND }} is a literal for act
 sed -i -e '/test_command:/d' \
@@ -114,12 +115,13 @@ check 'lint passed' ran '✅  Success - Main bundle exec rubocop --format github
 check 'tests passed' ran '✅  Success - Main Run tests'
 check 'image built and pushed' in_registry dev "git-${sha}"
 check 'DEV deploys the commit' test "$(deployed dev)" == "git-${sha}"
+check 'SBOM uploaded as dev, with the gems' grep -q '^bom fixture-app dev gems=yes$' "${work}/mock.log"
 
 scenario 'Deploy the same commit to INT: copied within Harbor, not rebuilt'
 dispatch int '' true || true
 cp "${work}/act.log" "${work}/2-int.log"
 check 'run succeeded' succeeded
-check 'Harbor copied dev to int' grep -q "copy decidim/fixture-dev-rails:git-${sha} -> ${registry}/decidim/fixture-int-rails:git-${sha}: 0" "${work}/harbor.log"
+check 'Harbor copied dev to int' grep -q "copy decidim/fixture-dev-rails:git-${sha} -> ${registry}/decidim/fixture-int-rails:git-${sha}: 0" "${work}/mock.log"
 check 'not rebuilt' not_ran docker/build-push-action
 check 'image is in int' in_registry int "git-${sha}"
 check 'INT deploys the commit' test "$(deployed int)" == "git-${sha}"
@@ -137,7 +139,7 @@ scenario 'Deploy a feature branch to PROD: refused'
 dispatch prod feature/x true || true
 cp "${work}/act.log" "${work}/4-prod-feature.log"
 check 'guard refused' ran "prod is only deployed from master or a hotfix/\* branch; ${feature_sha} is on neither"
-check 'nothing built or copied' bash -c "! grep -q 'fixture-prod' '${work}/harbor.log' && ! grep -q '⭐ Run Main docker/' '${work}/act.log'"
+check 'nothing built or copied' bash -c "! grep -q 'fixture-prod' '${work}/mock.log' && ! grep -q '⭐ Run Main docker/' '${work}/act.log'"
 check 'PROD unchanged' test "$(deployed prod)" == 'initial'
 
 scenario 'Deploy an unknown ref: refused'
@@ -148,7 +150,8 @@ scenario 'Deploy to PROD with failing tests: image copied, tag not written'
 TEST_COMMAND='exit 1' dispatch prod master true || true
 cp "${work}/act.log" "${work}/5-prod-failing-tests.log"
 check 'tests failed' ran '❌  Failure - Main Run tests'
-check 'tag not written' not_ran 'Write the image tag' 
+check 'tag not written' not_ran 'Write the image tag'
+check 'no SBOM uploaded' not_ran 'Upload the SBOM'
 check 'PROD unchanged' test "$(deployed prod)" == 'initial'
 
 scenario 'Deploy to PROD without lint and test: tag written'
@@ -156,6 +159,7 @@ TEST_COMMAND='exit 1' dispatch prod master false || true
 cp "${work}/act.log" "${work}/6-prod.log"
 check 'run succeeded' succeeded
 check 'PROD deploys the commit' test "$(deployed prod)" == "git-${sha}"
+check 'SBOM uploaded as prod' grep -q '^bom fixture-app prod gems=yes$' "${work}/mock.log"
 check 'hotfix hint in summary' ran "git switch -c hotfix/<name> ${sha}"
 
 scenario 'Deploy a hotfix branch to PROD: that commit is linted, tested, built and deployed'
@@ -178,6 +182,7 @@ check 'run succeeded' succeeded
 check 'lint passed' ran '✅  Success - Main bundle exec rubocop --format github'
 check 'tests passed' ran '✅  Success - Main Run tests'
 check 'nothing built or deployed' bash -c "! grep -q '⭐ Run Main Determine' '${work}/act.log' && ! grep -q '⭐ Run Main docker/' '${work}/act.log'"
+check 'no SBOM uploaded' not_ran 'Upload the SBOM'
 
 for app in "$@"; do
   name="$(basename "$(dirname "${app}")")"

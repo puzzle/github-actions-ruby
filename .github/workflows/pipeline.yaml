@@ -4,7 +4,8 @@ name: 'Pipeline: lint, test, build and deploy'
 # also builds the image of that commit, or copies an image already built from it
 # for another environment within Harbor, and writes the image tag (git-<sha>)
 # into the environment's kustomization in the deployment repository, from where
-# ArgoCD rolls it out. Without an environment (pull requests), only lint and test run.
+# ArgoCD rolls it out, and uploads the commit's SBOM to Dependency-Track as version
+# <environment>. Without an environment (pull requests), only lint and test run.
 #
 # The image tag in the deployment repository is the only record of what an
 # environment runs. A hotfix branch starts from the commit PROD runs:
@@ -23,6 +24,10 @@ on:
         default: ''
       lint_and_test:
         description: 'Lint and test; a deployment only writes its tag when both pass'
+        type: boolean
+        default: true
+      sbom:
+        description: 'Upload the SBOM of a deployed commit to Dependency-Track'
         type: boolean
         default: true
       environments:
@@ -74,6 +79,12 @@ on:
         required: false
       REPOSITORY_TOKEN:
         description: 'Token with write access to the deployment repository'
+        required: false
+      DEPENDENCY_TRACK_URL:
+        description: 'Dependency-Track BOM upload endpoint, e.g. https://dependency-track.example.com/api/v1/bom'
+        required: false
+      DEPENDENCY_TRACK_API_KEY:
+        description: 'Dependency-Track API key with BOM upload and project creation'
         required: false
 
 permissions:
@@ -317,3 +328,27 @@ jobs:
           git pull --quiet --rebase origin "${REPO_BRANCH}"
           git push --quiet origin "HEAD:${REPO_BRANCH}"
           echo "${FILE}: ${old_tag} -> ${NEW_TAG}"
+
+  # What each environment runs, for Dependency-Track: project <repository name>, version <environment>.
+  sbom:
+    needs: [target, update_tag]
+    if: ${{ !cancelled() && inputs.sbom && needs.update_tag.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.target.outputs.sha }}
+      - uses: anchore/sbom-action@v0
+        with:
+          format: cyclonedx-json
+          output-file: sbom.json
+          upload-artifact: false
+      - name: Upload the SBOM to Dependency-Track
+        env:
+          URL: ${{ secrets.DEPENDENCY_TRACK_URL }}
+          API_KEY: ${{ secrets.DEPENDENCY_TRACK_API_KEY }}
+          VERSION: ${{ inputs.environment }}
+        run: |
+          curl --fail-with-body -sS -X POST "${URL}" -H "X-Api-Key: ${API_KEY}" \
+            -F autoCreate=true -F "projectName=${GITHUB_REPOSITORY#*/}" -F "projectVersion=${VERSION}" \
+            -F bom=@sbom.json

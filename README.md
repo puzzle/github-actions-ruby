@@ -13,6 +13,9 @@ environment, deploys it:
 4. **update_tag**: writes `git-<sha>` into the environment's kustomization in the deployment
    repository, only if build, lint and test passed. That tag is the only record of what an
    environment runs; hotfix branches start from the PROD tag's commit.
+5. **sbom**: after the tag is written, uploads a CycloneDX SBOM of the commit to
+   Dependency-Track as project `<repository name>`, version `<environment>`, unless `sbom`
+   is false.
 
 Without an environment (pull requests) only lint and test run.
 
@@ -49,6 +52,8 @@ jobs:
       REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
       REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
       REPOSITORY_TOKEN: ${{ secrets.REPOSITORY_TOKEN }}
+      DEPENDENCY_TRACK_URL: ${{ secrets.DEPENDENCY_TRACK_URL }}
+      DEPENDENCY_TRACK_API_KEY: ${{ secrets.DEPENDENCY_TRACK_API_KEY }}
 ```
 
 Pull requests: the same `uses:` without `environment`, secrets or deployment inputs.
@@ -63,6 +68,8 @@ only in the app name in `image` and `kustomization`, and decidim-ocl sets
 | --- | --- |
 | `REGISTRY_USERNAME`, `REGISTRY_TOKEN` | Harbor robot with push and **Artifact: Create** (for the copy) |
 | `REPOSITORY_TOKEN` | write access to the deployment repository (`config_repo`) |
+| `DEPENDENCY_TRACK_URL` | BOM upload endpoint, `https://<dependency-track>/api/v1/bom` |
+| `DEPENDENCY_TRACK_API_KEY` | API key with BOM upload and project creation |
 
 All inputs, with defaults, are documented in [`pipeline.yaml`](.github/workflows/pipeline.yaml).
 
@@ -74,10 +81,10 @@ only through reviewed changes (protect the tag), or pin callers to a commit SHA.
 ## Testing
 
 [`test/act.sh`](test/act.sh) runs the pipeline with [act](https://github.com/nektos/act)
-through the Decidim apps' callers against a fixture app, a local registry, a Harbor API mock
-and a local deployment repository, and checks each scenario's outcome: deploy on push, copy
-to INT, redeploy, refused feature branch and unknown ref, failing tests, deployment without
-lint and test, hotfix deployment, pull request.
+through the Decidim apps' callers against a fixture app, a local registry, a mock of the
+Harbor and Dependency-Track APIs and a local deployment repository, and checks each scenario's
+outcome: deploy on push (with SBOM upload), copy to INT, redeploy, refused feature branch and
+unknown ref, failing tests, deployment without lint and test, hotfix deployment, pull request.
 
 ```sh
 test/act.sh                                    # fixture scenarios
