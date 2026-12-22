@@ -1,0 +1,327 @@
+name: 'Pipeline: lint, test, build and deploy'
+
+# Lints and tests a commit of a Ruby/Rails application. Given an environment, it
+# also builds the image of that commit, or copies an image already built from it
+# for another environment within Harbor, and writes the image tag (git-<sha>)
+# into the environment's kustomization in the deployment repository, from where
+# ArgoCD rolls it out. Without an environment (pull requests), only lint and test run.
+#
+# The image tag in the deployment repository is the only record of what an
+# environment runs. A hotfix branch starts from the commit PROD runs:
+#   git switch -c hotfix/<name> <sha of the PROD image tag>
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: 'Environment to deploy to, one of `environments`. Empty: only lint and test.'
+        type: string
+        default: ''
+      ref:
+        description: 'Commit, tag or branch to deploy. Empty: the commit that triggered the workflow.'
+        type: string
+        default: ''
+      lint_and_test:
+        description: 'Lint and test; a deployment only writes its tag when both pass'
+        type: boolean
+        default: true
+      environments:
+        description: 'All environments. An image of the commit in any of them is copied instead of rebuilt.'
+        type: string
+        default: 'dev int prod'
+      guarded_environments:
+        description: 'Environments only deployed from the default branch or a hotfix/* branch'
+        type: string
+        default: 'int prod'
+      image:
+        description: 'Image per environment, `{environment}` is replaced, e.g. harbor.puzzle.ch/decidim/app-{environment}-rails'
+        type: string
+        default: ''
+      registry_api:
+        description: 'Harbor API to copy images with. Default: https://<registry of image>/api/v2.0'
+        type: string
+        default: ''
+      kustomization:
+        description: 'Kustomization in the deployment repository, `{environment}` is replaced'
+        type: string
+        default: ''
+      kustomize_image_name:
+        description: 'Name of the image in the kustomization whose newTag is set'
+        type: string
+        default: 'rails'
+      config_repo:
+        description: 'Deployment repository (git URL) to write the image tag to'
+        type: string
+        default: ''
+      config_branch:
+        description: 'Branch of the deployment repository'
+        type: string
+        default: 'main'
+      rubocop_gems:
+        description: 'Gems (with pinned versions) to lint with'
+        type: string
+        default: 'rubocop:1.93.0 rubocop-rails:2.38.0'
+      setup_command:
+        description: 'Prepares the test database'
+        type: string
+        default: 'bundle exec rails db:create db:migrate'
+      test_command:
+        description: 'Runs the tests. Empty: bundle exec rspec'
+        type: string
+        default: ''
+    secrets:
+      REGISTRY_USERNAME:
+        description: 'Registry (Harbor robot) user; needs push and "Artifact: Create"'
+        required: false
+      REGISTRY_TOKEN:
+        description: 'Registry (Harbor robot) password'
+        required: false
+      REPOSITORY_TOKEN:
+        description: 'Token with write access to the deployment repository'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  target:
+    if: inputs.environment != ''
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+      image: ${{ steps.target.outputs.image }}
+      reuse_images: ${{ steps.target.outputs.reuse_images }}
+      kustomization: ${{ steps.target.outputs.kustomization }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Determine the commit and the environment
+        id: target
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          ENVIRONMENTS: ${{ inputs.environments }}
+          GUARDED: ${{ inputs.guarded_environments }}
+          REF: ${{ inputs.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          IMAGE: ${{ inputs.image }}
+          KUSTOMIZATION: ${{ inputs.kustomization }}
+        run: |
+          if [[ " ${ENVIRONMENTS} " != *" ${ENVIRONMENT} "* ]]; then
+            echo "::error::Unknown environment ${ENVIRONMENT}, expected one of: ${ENVIRONMENTS}."
+            exit 1
+          fi
+          if [[ "${IMAGE}" != *'{environment}'* || "${KUSTOMIZATION}" != *'{environment}'* ]]; then
+            echo "::error::The image (${IMAGE}) and kustomization (${KUSTOMIZATION}) inputs must contain {environment}."
+            exit 1
+          fi
+
+          if [[ -z "${REF}" ]]; then
+            sha="${GITHUB_SHA}"
+          elif ! sha="$(git rev-parse --verify --quiet "origin/${REF}^{commit}" || git rev-parse --verify --quiet "${REF}^{commit}")"; then
+            echo "::error::${REF} is neither a commit, a tag nor a branch of this repository."
+            exit 1
+          fi
+
+          if [[ " ${GUARDED} " == *" ${ENVIRONMENT} "* ]] \
+            && ! git merge-base --is-ancestor "${sha}" "origin/${DEFAULT_BRANCH}" \
+            && [[ -z "$(git branch --remotes --contains "${sha}" --list 'origin/hotfix/*')" ]]; then
+            echo "::error::${ENVIRONMENT} is only deployed from ${DEFAULT_BRANCH} or a hotfix/* branch; ${sha} is on neither."
+            exit 1
+          fi
+
+          reuse_images=""
+          for environment in ${ENVIRONMENTS}; do
+            [[ "${environment}" != "${ENVIRONMENT}" ]] && reuse_images+="${IMAGE//'{environment}'/${environment}} "
+          done
+
+          echo "Deploying ${sha} to ${ENVIRONMENT}"
+          {
+            echo "### Deploying \`${sha}\` to ${ENVIRONMENT}"
+            echo
+            git log -1 --format='%s (%an, %ad)' --date=short "${sha}"
+            if [[ " ${GUARDED} " == *" ${ENVIRONMENT} "* ]]; then
+              echo
+              echo "Hotfix from this state: \`git switch -c hotfix/<name> ${sha}\`"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+          {
+            echo "sha=${sha}"
+            echo "image=${IMAGE//'{environment}'/${ENVIRONMENT}}"
+            echo "reuse_images=${reuse_images}"
+            echo "kustomization=${KUSTOMIZATION//'{environment}'/${ENVIRONMENT}}"
+          } >> "${GITHUB_OUTPUT}"
+
+  lint:
+    needs: target
+    if: ${{ !cancelled() && inputs.lint_and_test && needs.target.result != 'failure' }}
+    # ubuntu-24.04: ruby/setup-ruby has no prebuilt Ruby 3.3.4 for ubuntu-latest (26.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.target.result == 'success' && needs.target.outputs.sha || '' }}
+      - uses: ruby/setup-ruby@v1
+      # Direct rubocop run with pinned versions, as NewCops is enabled; reviewdog only reports on pull requests.
+      - name: Install rubocop
+        env:
+          GEMS: ${{ inputs.rubocop_gems }}
+        run: |
+          # shellcheck disable=SC2086 # one gem per word
+          gem install --no-document ${GEMS}
+      - run: rubocop --format github
+
+  test:
+    needs: target
+    if: ${{ !cancelled() && inputs.lint_and_test && needs.target.result != 'failure' }}
+    # ubuntu-24.04: ruby/setup-ruby has no prebuilt Ruby 3.3.4 for ubuntu-latest (26.04)
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: 'postgis/postgis:14-3.3-alpine'
+        env:
+          POSTGRES_PASSWORD: 'postgres'
+        # Not 5432: no clash with a database already listening there (e.g. a developer's, under act).
+        ports: ['55432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 10s
+          --health-retries 10
+    env:
+      BUNDLE_PATH: 'vendor/bundle'
+      RAILS_DB_HOST: '127.0.0.1'
+      RAILS_DB_PORT: '55432'
+      RAILS_TEST_DB_NAME: 'postgres'
+      RAILS_TEST_DB_USERNAME: 'postgres'
+      RAILS_TEST_DB_PASSWORD: 'postgres'
+      RAILS_ENV: 'test'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.target.result == 'success' && needs.target.outputs.sha || '' }}
+      - uses: ruby/setup-ruby@v1
+        with:
+          bundler-cache: true
+      - name: Install required libraries
+        run: dpkg -s libpq-dev > /dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -yq libpq-dev; }
+      - name: Prepare the database
+        run: ${{ inputs.setup_command }}
+      - name: Run tests
+        run: ${{ inputs.test_command || 'bundle exec rspec' }}
+
+  build:
+    needs: target
+    runs-on: ubuntu-latest
+    steps:
+      - name: Determine the registry
+        id: registry
+        env:
+          IMAGE: ${{ needs.target.outputs.image }}
+          REGISTRY_API: ${{ inputs.registry_api }}
+        run: |
+          echo "host=${IMAGE%%/*}" >> "${GITHUB_OUTPUT}"
+          echo "api=${REGISTRY_API:-https://${IMAGE%%/*}/api/v2.0}" >> "${GITHUB_OUTPUT}"
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ steps.registry.outputs.host }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_TOKEN }}
+      # network=host: builds can reach registries on the runner's localhost (used when testing with act).
+      - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: network=host
+      # The image does not contain anything environment-specific, so an image which was already built
+      # from the same commit for another environment is reused. Harbor copies it server-side: no layer
+      # is transferred. Pulling and pushing it through the runner hung for 2.3 GB images.
+      - name: Reuse an image of this commit
+        id: existing
+        env:
+          API: ${{ steps.registry.outputs.api }}
+          TAG: git-${{ needs.target.outputs.sha }}
+          TARGET: ${{ needs.target.outputs.image }}
+          CANDIDATES: ${{ needs.target.outputs.reuse_images }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          exists() { docker buildx imagetools inspect "$1:${TAG}" > /dev/null 2>&1; }
+
+          if exists "${TARGET}"; then
+            echo "${TARGET}:${TAG} already exists."
+            echo "reused=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          for image in ${CANDIDATES}; do
+            if exists "${image}"; then
+              # harbor.puzzle.ch/decidim/app-int-rails -> .../projects/decidim/repositories/app-int-rails/artifacts
+              path="${TARGET#*/}"
+              repository="${path#*/}"
+              echo "Copying ${image}:${TAG} to ${TARGET} within Harbor"
+              curl --fail-with-body -sS -u "${REGISTRY_USERNAME}:${REGISTRY_TOKEN}" -X POST \
+                "${API}/projects/${path%%/*}/repositories/${repository//\//%252F}/artifacts?from=${image#*/}:${TAG}"
+              echo "reused=true" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+          done
+          echo "No image of this commit found, building it."
+      - uses: actions/checkout@v7
+        if: ${{ !steps.existing.outputs.reused }}
+        with:
+          ref: ${{ needs.target.outputs.sha }}
+      - uses: docker/build-push-action@v7
+        if: ${{ !steps.existing.outputs.reused }}
+        with:
+          context: .
+          build-args: |
+            GITHUB_REF_NAME=${{ github.ref_name }}
+            GITHUB_REPOSITORY=${{ github.repository }}
+            GITHUB_REPOSITORY_URL=${{ github.repositoryUrl }}
+            GITHUB_SHA=${{ needs.target.outputs.sha }}
+          push: true
+          tags: |
+            ${{ needs.target.outputs.image }}:git-${{ needs.target.outputs.sha }}
+            ${{ needs.target.outputs.image }}:latest
+          labels: |
+            org.opencontainers.image.revision=${{ needs.target.outputs.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=registry,ref=${{ needs.target.outputs.image }}:buildcache
+          cache-to: type=registry,ref=${{ needs.target.outputs.image }}:buildcache,mode=max
+
+  # Only a successfully pushed, linted and tested image may be deployed.
+  update_tag:
+    needs: [target, lint, test, build]
+    if: >-
+      !cancelled()
+      && needs.build.result == 'success'
+      && contains(fromJSON('["success", "skipped"]'), needs.lint.result)
+      && contains(fromJSON('["success", "skipped"]'), needs.test.result)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write the image tag into the deployment repository
+        env:
+          REPO_URL: ${{ inputs.config_repo }}
+          REPO_BRANCH: ${{ inputs.config_branch }}
+          REPO_TOKEN: ${{ secrets.REPOSITORY_TOKEN }}
+          FILE: ${{ needs.target.outputs.kustomization }}
+          IMAGE_NAME: ${{ inputs.kustomize_image_name }}
+          NEW_TAG: git-${{ needs.target.outputs.sha }}
+        run: |
+          url="${REPO_URL}"
+          [[ "${url}" == https://* ]] && url="https://git:${REPO_TOKEN}@${url#https://}"
+          git clone --quiet --depth 1 --branch "${REPO_BRANCH}" "${url}" "${RUNNER_TEMP}/deployment"
+          cd "${RUNNER_TEMP}/deployment"
+
+          old_tag="$(yq '.images[] | select(.name == env(IMAGE_NAME)).newTag' "${FILE}")"
+          if [[ "${old_tag}" == "${NEW_TAG}" ]]; then
+            echo "${FILE} already uses ${NEW_TAG}."
+            exit 0
+          fi
+          yq -i '(.images[] | select(.name == env(IMAGE_NAME)).newTag) = env(NEW_TAG)' "${FILE}"
+
+          git config user.name "GitHub Actions image updater"
+          git config user.email "robot@puzzle.ch"
+          git commit --quiet -am "[CI] Update ${IMAGE_NAME} in ${FILE} from '${old_tag}' to '${NEW_TAG}'"
+          git pull --quiet --rebase origin "${REPO_BRANCH}"
+          git push --quiet origin "HEAD:${REPO_BRANCH}"
+          echo "${FILE}: ${old_tag} -> ${NEW_TAG}"

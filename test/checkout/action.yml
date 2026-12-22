@@ -1,0 +1,17 @@
+# Stands in for actions/checkout under act (test/act.sh): the workspace is the bound
+# fixture repository, which cannot be cloned from github.com. Checks out `ref` in it.
+name: 'checkout (act)'
+inputs:
+  ref:
+    default: ''
+  fetch-depth:
+    default: '1'
+  filter:
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        REF: ${{ inputs.ref }}
+      run: '[[ -z "${REF}" ]] || git -C "${GITHUB_WORKSPACE}" checkout --quiet --detach "${REF}"'
