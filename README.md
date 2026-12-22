@@ -8,9 +8,11 @@ environment, deploys it:
    (`int prod`) only take commits from the default branch or a `hotfix/*` branch.
 2. **lint** (`bundle exec rubocop`, the app's locked version) and **test** (PostGIS service),
    unless `lint_and_test` is false.
-3. **build**: if any environment's image already has the tag `git-<sha>`, Harbor copies it
-   server-side (seconds, no layers transferred); otherwise the image is built and pushed.
-4. **update_tag**: writes `git-<sha>` into the environment's kustomization in the deployment
+3. **build**: if any environment's image already has the tag (`image_tag`, e.g. a version;
+   default `git-<sha>`), Harbor copies it server-side (seconds, no layers
+   transferred); otherwise the image is built and pushed. A tag must therefore name one
+   commit's image: a reused tag is never rebuilt.
+4. **update_tag**: writes that tag into the environment's kustomization in the deployment
    repository, only if build, lint and test passed. That tag is the only record of what an
    environment runs; hotfix branches start from the PROD tag's commit.
 5. **sbom**: after the tag is written, uploads a CycloneDX SBOM of the commit to

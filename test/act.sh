@@ -169,15 +169,43 @@ hotfix_sha="$(git -C "${work}/app" rev-parse hotfix/y)"
 dispatch prod hotfix/y true || true
 cp "${work}/act.log" "${work}/7-prod-hotfix.log"
 check 'run succeeded' succeeded
-check 'lint and tests checked out the hotfix' test "$(grep -c "checkout --quiet --detach \"\${REF}\"" "${work}/act.log")" -ge 2
+check 'lint and tests checked out the hotfix' bash -c "grep -q '/lint *\].*checked out ${hotfix_sha}' '${work}/act.log' && grep -q '/test *\].*checked out ${hotfix_sha}' '${work}/act.log'"
 check 'image of the hotfix built' in_registry prod "git-${hotfix_sha}"
 check 'image labelled with the hotfix commit' bash -c "docker run --rm --network host gcr.io/go-containerregistry/crane config ${registry}/decidim/fixture-prod-rails:git-${hotfix_sha} | grep -q '\"org.opencontainers.image.revision\":\"${hotfix_sha}\"'"
 check 'PROD deploys the hotfix' test "$(deployed prod)" == "git-${hotfix_sha}"
 
+with_tag() { # <tag> <dispatch args...>: dispatch with the caller's image_tag set
+  local tag="$1"
+  shift
+  sed -i "s|^\( *\)image: .*|&\n\1image_tag: ${tag}|" "${work}/app/.github/workflows/deploy.yaml"
+  dispatch "$@" || true
+  git -C "${work}/app" checkout --quiet -- .github
+}
+
+scenario 'Deploy with a version as image tag: built and deployed under that tag'
+with_tag 1.0.0 dev master false
+cp "${work}/act.log" "${work}/8-version.log"
+check 'run succeeded' succeeded
+check 'image built as 1.0.0' in_registry dev 1.0.0
+check 'DEV deploys 1.0.0' test "$(deployed dev)" == '1.0.0'
+
+scenario 'Deploy the version to INT: same commit, copied'
+with_tag 1.0.0 int master false
+check 'run succeeded' succeeded
+check 'Harbor copied 1.0.0' grep -q "copy decidim/fixture-dev-rails:1.0.0 -> ${registry}/decidim/fixture-int-rails:1.0.0: 0" "${work}/mock.log"
+check 'INT deploys 1.0.0' test "$(deployed int)" == '1.0.0'
+
+scenario 'Deploy another commit with the same version: refused'
+with_tag 1.0.0 dev hotfix/y false
+cp "${work}/act.log" "${work}/8-version-reused.log"
+check 'refused' ran "fixture-dev-rails:1.0.0 exists but was built from ${sha}, not ${hotfix_sha}"
+check 'nothing built' not_ran docker/build-push-action
+check 'tag not written' not_ran 'Write the image tag'
+
 scenario 'Pull request: only lint and test'
 act_run pull_request "$(jq -n '{pull_request: {head: {ref: "feature/x"}, base: {ref: "master"}}, repository: {default_branch: "master"}}')" \
   --workflows .github/workflows/test-on-pr.yaml || true
-cp "${work}/act.log" "${work}/8-pr.log"
+cp "${work}/act.log" "${work}/9-pr.log"
 check 'run succeeded' succeeded
 check 'lint passed' ran '✅  Success - Main bundle exec rubocop --format github'
 check 'tests passed' ran '✅  Success - Main Run tests'

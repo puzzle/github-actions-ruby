@@ -2,14 +2,15 @@ name: 'Pipeline: lint, test, build and deploy'
 
 # Lints and tests a commit of a Ruby/Rails application. Given an environment, it
 # also builds the image of that commit, or copies an image already built from it
-# for another environment within Harbor, and writes the image tag (git-<sha>)
+# for another environment within Harbor, and writes the image tag (default git-<sha>)
 # into the environment's kustomization in the deployment repository, from where
 # ArgoCD rolls it out, and uploads the commit's SBOM to Dependency-Track as version
 # <environment>. Without an environment (pull requests), only lint and test run.
 #
 # The image tag in the deployment repository is the only record of what an
-# environment runs. A hotfix branch starts from the commit PROD runs:
-#   git switch -c hotfix/<name> <sha of the PROD image tag>
+# environment runs. A hotfix branch starts from the commit PROD runs (the sha in
+# a git-<sha> tag, or the image's org.opencontainers.image.revision label):
+#   git switch -c hotfix/<name> <sha>
 
 on:
   workflow_call:
@@ -44,6 +45,10 @@ on:
         default: 'int prod'
       image:
         description: 'Image per environment, `{environment}` is replaced, e.g. harbor.puzzle.ch/decidim/app-{environment}-rails'
+        type: string
+        default: ''
+      image_tag:
+        description: 'Image tag, e.g. a version. Empty: git-<sha>. An existing tag is reused, not rebuilt, so a tag must name one commit''s image.'
         type: string
         default: ''
       registry_api:
@@ -98,9 +103,11 @@ jobs:
   target:
     if: inputs.environment != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       sha: ${{ steps.target.outputs.sha }}
       image: ${{ steps.target.outputs.image }}
+      tag: ${{ steps.target.outputs.tag }}
       reuse_images: ${{ steps.target.outputs.reuse_images }}
       kustomization: ${{ steps.target.outputs.kustomization }}
     steps:
@@ -117,6 +124,7 @@ jobs:
           REF: ${{ inputs.ref }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           IMAGE: ${{ inputs.image }}
+          TAG: ${{ inputs.image_tag }}
           KUSTOMIZATION: ${{ inputs.kustomization }}
         run: |
           if [[ " ${ENVIRONMENTS} " != *" ${ENVIRONMENT} "* ]]; then
@@ -160,6 +168,7 @@ jobs:
           {
             echo "sha=${sha}"
             echo "image=${IMAGE//'{environment}'/${ENVIRONMENT}}"
+            echo "tag=${TAG:-git-${sha}}"
             echo "reuse_images=${reuse_images}"
             echo "kustomization=${KUSTOMIZATION//'{environment}'/${ENVIRONMENT}}"
           } >> "${GITHUB_OUTPUT}"
@@ -169,6 +178,7 @@ jobs:
     if: ${{ !cancelled() && inputs.lint_and_test && needs.target.result != 'failure' }}
     # ubuntu-24.04: ruby/setup-ruby has no prebuilt Ruby 3.3.4 for ubuntu-latest (26.04)
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -184,6 +194,7 @@ jobs:
     if: ${{ !cancelled() && inputs.lint_and_test && needs.target.result != 'failure' }}
     # ubuntu-24.04: ruby/setup-ruby has no prebuilt Ruby 3.3.4 for ubuntu-latest (26.04)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     services:
       postgres:
         image: 'postgis/postgis:14-3.3-alpine'
@@ -221,6 +232,8 @@ jobs:
   build:
     needs: target
     runs-on: ubuntu-latest
+    # Builds took up to 21 minutes.
+    timeout-minutes: 60
     steps:
       - name: Determine the registry
         id: registry
@@ -242,17 +255,28 @@ jobs:
       # The image does not contain anything environment-specific, so an image which was already built
       # from the same commit for another environment is reused. Harbor copies it server-side: no layer
       # is transferred. Pulling and pushing it through the runner hung for 2.3 GB images.
+      # An existing tag is only reused when its image's revision label is this commit.
       - name: Reuse an image of this commit
         id: existing
         env:
           API: ${{ steps.registry.outputs.api }}
-          TAG: git-${{ needs.target.outputs.sha }}
+          SHA: ${{ needs.target.outputs.sha }}
+          TAG: ${{ needs.target.outputs.tag }}
           TARGET: ${{ needs.target.outputs.image }}
           CANDIDATES: ${{ needs.target.outputs.reuse_images }}
           REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
           REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
         run: |
-          exists() { docker buildx imagetools inspect "$1:${TAG}" > /dev/null 2>&1; }
+          # Whether <image>:<tag> exists; fails the step if it was built from another commit.
+          # Without a revision label only a git-<sha> tag tells the commit.
+          exists() {
+            local revision
+            revision="$(docker buildx imagetools inspect "$1:${TAG}" \
+              --format '{{ index .Image.Config.Labels "org.opencontainers.image.revision" }}' 2>/dev/null)" || return 1
+            [[ "${revision}" == "${SHA}" || ( -z "${revision}" && "${TAG}" == "git-${SHA}" ) ]] && return 0
+            echo "::error::$1:${TAG} exists but was built from ${revision:-an unknown commit}, not ${SHA}. Deploy it with a new tag."
+            exit 1
+          }
 
           if exists "${TARGET}"; then
             echo "${TARGET}:${TAG} already exists."
@@ -265,7 +289,7 @@ jobs:
               path="${TARGET#*/}"
               repository="${path#*/}"
               echo "Copying ${image}:${TAG} to ${TARGET} within Harbor"
-              curl --fail-with-body -sS -u "${REGISTRY_USERNAME}:${REGISTRY_TOKEN}" -X POST \
+              curl --fail-with-body -sS --max-time 300 -u "${REGISTRY_USERNAME}:${REGISTRY_TOKEN}" -X POST \
                 "${API}/projects/${path%%/*}/repositories/${repository//\//%252F}/artifacts?from=${image#*/}:${TAG}"
               echo "reused=true" >> "${GITHUB_OUTPUT}"
               exit 0
@@ -286,9 +310,7 @@ jobs:
             GITHUB_REPOSITORY_URL=${{ github.repositoryUrl }}
             GITHUB_SHA=${{ needs.target.outputs.sha }}
           push: true
-          tags: |
-            ${{ needs.target.outputs.image }}:git-${{ needs.target.outputs.sha }}
-            ${{ needs.target.outputs.image }}:latest
+          tags: ${{ needs.target.outputs.image }}:${{ needs.target.outputs.tag }}
           labels: |
             org.opencontainers.image.revision=${{ needs.target.outputs.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -304,6 +326,7 @@ jobs:
       && contains(fromJSON('["success", "skipped"]'), needs.lint.result)
       && contains(fromJSON('["success", "skipped"]'), needs.test.result)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Write the image tag into the deployment repository
         env:
@@ -312,7 +335,7 @@ jobs:
           REPO_TOKEN: ${{ secrets.REPOSITORY_TOKEN }}
           FILE: ${{ needs.target.outputs.kustomization }}
           IMAGE_NAME: ${{ inputs.kustomize_image_name }}
-          NEW_TAG: git-${{ needs.target.outputs.sha }}
+          NEW_TAG: ${{ needs.target.outputs.tag }}
         run: |
           url="${REPO_URL}"
           [[ "${url}" == https://* ]] && url="https://git:${REPO_TOKEN}@${url#https://}"
@@ -338,6 +361,7 @@ jobs:
     needs: [target, update_tag]
     if: ${{ !cancelled() && inputs.sbom && needs.update_tag.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:

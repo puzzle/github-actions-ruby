@@ -1,5 +1,6 @@
 # Stands in for actions/checkout under act (test/act.sh): the workspace is the bound
-# fixture repository, which cannot be cloned from github.com. Checks out `ref` in it.
+# fixture repository, which cannot be cloned from github.com. Checks out `ref` in it
+# and logs the resulting commit, which test/act.sh checks.
 name: 'checkout (act)'
 inputs:
   ref:
@@ -14,4 +15,6 @@ runs:
     - shell: bash
       env:
         REF: ${{ inputs.ref }}
-      run: '[[ -z "${REF}" ]] || git -C "${GITHUB_WORKSPACE}" checkout --quiet --detach "${REF}"'
+      run: |
+        [[ -z "${REF}" ]] || git -C "${GITHUB_WORKSPACE}" checkout --quiet --detach "${REF}"
+        echo "checked out $(git -C "${GITHUB_WORKSPACE}" rev-parse HEAD)"
