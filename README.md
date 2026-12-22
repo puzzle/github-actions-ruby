@@ -14,8 +14,8 @@ environment, deploys it:
    repository, only if build, lint and test passed. That tag is the only record of what an
    environment runs; hotfix branches start from the PROD tag's commit.
 5. **sbom**: after the tag is written, uploads a CycloneDX SBOM of the commit to
-   Dependency-Track as project `<repository name>`, version `<environment>`, unless `sbom`
-   is false.
+   Dependency-Track as project `sbom_project` (default: the repository name), version
+   `<environment>`, unless `sbom` is false.
 
 Without an environment (pull requests) only lint and test run.
 
@@ -62,7 +62,8 @@ Pass secrets by name: `secrets: inherit` does not cross organizations.
 The Decidim apps ([decidim-zuerich](https://github.com/puzzle/decidim-zuerich),
 [decidim-ocl](https://github.com/stadtluzern/decidim-ocl)) use the same callers; they differ
 only in the app name in `image` and `kustomization`, and decidim-ocl sets
-`test_command: bundle exec rails test` (default `bundle exec rspec`). Repository secrets:
+`test_command: bundle exec rails test` (default `bundle exec rspec`) and
+`sbom_project: decidim-luzern` (its existing Dependency-Track project). Repository secrets:
 
 | Secret | |
 | --- | --- |

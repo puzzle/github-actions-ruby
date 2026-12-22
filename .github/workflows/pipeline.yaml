@@ -30,6 +30,10 @@ on:
         description: 'Upload the SBOM of a deployed commit to Dependency-Track'
         type: boolean
         default: true
+      sbom_project:
+        description: 'Dependency-Track project to upload the SBOM to. Empty: the repository name'
+        type: string
+        default: ''
       environments:
         description: 'All environments. An image of the commit in any of them is copied instead of rebuilt.'
         type: string
@@ -329,7 +333,7 @@ jobs:
           git push --quiet origin "HEAD:${REPO_BRANCH}"
           echo "${FILE}: ${old_tag} -> ${NEW_TAG}"
 
-  # What each environment runs, for Dependency-Track: project <repository name>, version <environment>.
+  # What each environment runs, for Dependency-Track: project <sbom_project or repository name>, version <environment>.
   sbom:
     needs: [target, update_tag]
     if: ${{ !cancelled() && inputs.sbom && needs.update_tag.result == 'success' }}
@@ -347,8 +351,9 @@ jobs:
         env:
           URL: ${{ secrets.DEPENDENCY_TRACK_URL }}
           API_KEY: ${{ secrets.DEPENDENCY_TRACK_API_KEY }}
+          PROJECT: ${{ inputs.sbom_project }}
           VERSION: ${{ inputs.environment }}
         run: |
           curl --fail-with-body -sS -X POST "${URL}" -H "X-Api-Key: ${API_KEY}" \
-            -F autoCreate=true -F "projectName=${GITHUB_REPOSITORY#*/}" -F "projectVersion=${VERSION}" \
+            -F autoCreate=true -F "projectName=${PROJECT:-${GITHUB_REPOSITORY#*/}}" -F "projectVersion=${VERSION}" \
             -F bom=@sbom.json
