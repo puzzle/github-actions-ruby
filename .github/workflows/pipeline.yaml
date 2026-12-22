@@ -57,10 +57,6 @@ on:
         description: 'Branch of the deployment repository'
         type: string
         default: 'main'
-      rubocop_gems:
-        description: 'Gems (with pinned versions) to lint with'
-        type: string
-        default: 'rubocop:1.93.0 rubocop-rails:2.38.0'
       setup_command:
         description: 'Prepares the test database'
         type: string
@@ -163,14 +159,10 @@ jobs:
         with:
           ref: ${{ needs.target.result == 'success' && needs.target.outputs.sha || '' }}
       - uses: ruby/setup-ruby@v1
-      # Direct rubocop run with pinned versions, as NewCops is enabled; reviewdog only reports on pull requests.
-      - name: Install rubocop
-        env:
-          GEMS: ${{ inputs.rubocop_gems }}
-        run: |
-          # shellcheck disable=SC2086 # one gem per word
-          gem install --no-document ${GEMS}
-      - run: rubocop --format github
+        with:
+          bundler-cache: true
+      # The app's locked rubocop, so CI enforces exactly what developers run.
+      - run: bundle exec rubocop --format github
 
   test:
     needs: target

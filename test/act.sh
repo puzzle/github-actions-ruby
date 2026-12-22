@@ -110,7 +110,7 @@ act_run push "$(jq -n --arg s "${sha}" \
   '{ref: "refs/heads/master", after: $s, repository: {default_branch: "master"}, head_commit: {message: "Fixture app"}}')" || true
 cp "${work}/act.log" "${work}/1-push.log"
 check 'run succeeded' succeeded
-check 'lint passed' ran '✅  Success - Main rubocop --format github'
+check 'lint passed' ran '✅  Success - Main bundle exec rubocop --format github'
 check 'tests passed' ran '✅  Success - Main Run tests'
 check 'image built and pushed' in_registry dev "git-${sha}"
 check 'DEV deploys the commit' test "$(deployed dev)" == "git-${sha}"
@@ -130,7 +130,7 @@ dispatch int "${sha:0:8}" false || true
 cp "${work}/act.log" "${work}/3-int-again.log"
 check 'run succeeded' succeeded
 check 'image found in int' ran "fixture-int-rails:git-${sha} already exists"
-check 'lint and test skipped' bash -c "! grep -q '⭐ Run Main rubocop' '${work}/act.log' && ! grep -q '⭐ Run Main Run tests' '${work}/act.log'"
+check 'lint and test skipped' bash -c "! grep -q '⭐ Run Main bundle exec rubocop' '${work}/act.log' && ! grep -q '⭐ Run Main Run tests' '${work}/act.log'"
 check 'no new deployment commit' test "$(git -C "${work}/deployments.git" rev-list --count main)" == "${commits_before}"
 
 scenario 'Deploy a feature branch to PROD: refused'
@@ -175,7 +175,7 @@ act_run pull_request "$(jq -n '{pull_request: {head: {ref: "feature/x"}, base: {
   --workflows .github/workflows/test-on-pr.yaml || true
 cp "${work}/act.log" "${work}/8-pr.log"
 check 'run succeeded' succeeded
-check 'lint passed' ran '✅  Success - Main rubocop --format github'
+check 'lint passed' ran '✅  Success - Main bundle exec rubocop --format github'
 check 'tests passed' ran '✅  Success - Main Run tests'
 check 'nothing built or deployed' bash -c "! grep -q '⭐ Run Main Determine' '${work}/act.log' && ! grep -q '⭐ Run Main docker/' '${work}/act.log'"
 
@@ -187,7 +187,7 @@ for app in "$@"; do
   act_in "${copy}" pull_request '{"pull_request": {"head": {"ref": "x"}, "base": {"ref": "master"}}, "repository": {"default_branch": "master"}}' \
     --workflows .github/workflows/test-on-pr.yaml || true
   cp "${work}/act.log" "${work}/app-${name}.log"
-  check 'lint passed' ran '✅  Success - Main rubocop --format github'
+  check 'lint passed' ran '✅  Success - Main bundle exec rubocop --format github'
   check 'tests passed' ran '✅  Success - Main Run tests'
 done
 

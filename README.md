@@ -6,7 +6,8 @@ environment, deploys it:
 
 1. **target**: resolves the commit (`ref`: commit, tag or branch). Guarded environments
    (`int prod`) only take commits from the default branch or a `hotfix/*` branch.
-2. **lint** (rubocop, pinned) and **test** (PostGIS service), unless `lint_and_test` is false.
+2. **lint** (`bundle exec rubocop`, the app's locked version) and **test** (PostGIS service),
+   unless `lint_and_test` is false.
 3. **build**: if any environment's image already has the tag `git-<sha>`, Harbor copies it
    server-side (seconds, no layers transferred); otherwise the image is built and pushed.
 4. **update_tag**: writes `git-<sha>` into the environment's kustomization in the deployment
