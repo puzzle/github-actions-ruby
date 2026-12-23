@@ -67,18 +67,14 @@ on:
         description: 'Deployment repository (git URL) to write the image tag to'
         type: string
         default: ''
-      config_branch:
-        description: 'Branch of the deployment repository'
-        type: string
-        default: 'main'
       setup_command:
         description: 'Prepares the test database'
         type: string
         default: 'bundle exec rails db:create db:migrate'
       test_command:
-        description: 'Runs the tests. Empty: bundle exec rspec'
+        description: 'Runs the tests'
         type: string
-        default: ''
+        default: 'bundle exec rspec'
     secrets:
       REGISTRY_USERNAME:
         description: 'Registry (Harbor robot) user; needs push and "Artifact: Create"'
@@ -108,6 +104,8 @@ jobs:
       sha: ${{ steps.target.outputs.sha }}
       image: ${{ steps.target.outputs.image }}
       tag: ${{ steps.target.outputs.tag }}
+      registry: ${{ steps.target.outputs.registry }}
+      registry_api: ${{ steps.target.outputs.registry_api }}
       reuse_images: ${{ steps.target.outputs.reuse_images }}
       kustomization: ${{ steps.target.outputs.kustomization }}
     steps:
@@ -125,6 +123,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           IMAGE: ${{ inputs.image }}
           TAG: ${{ inputs.image_tag }}
+          REGISTRY_API: ${{ inputs.registry_api }}
           KUSTOMIZATION: ${{ inputs.kustomization }}
         run: |
           if [[ " ${ENVIRONMENTS} " != *" ${ENVIRONMENT} "* ]]; then
@@ -169,6 +168,8 @@ jobs:
             echo "sha=${sha}"
             echo "image=${IMAGE//'{environment}'/${ENVIRONMENT}}"
             echo "tag=${TAG:-git-${sha}}"
+            echo "registry=${IMAGE%%/*}"
+            echo "registry_api=${REGISTRY_API:-https://${IMAGE%%/*}/api/v2.0}"
             echo "reuse_images=${reuse_images}"
             echo "kustomization=${KUSTOMIZATION//'{environment}'/${ENVIRONMENT}}"
           } >> "${GITHUB_OUTPUT}"
@@ -227,7 +228,7 @@ jobs:
       - name: Prepare the database
         run: ${{ inputs.setup_command }}
       - name: Run tests
-        run: ${{ inputs.test_command || 'bundle exec rspec' }}
+        run: ${{ inputs.test_command }}
 
   build:
     needs: target
@@ -235,17 +236,9 @@ jobs:
     # Builds took up to 21 minutes.
     timeout-minutes: 60
     steps:
-      - name: Determine the registry
-        id: registry
-        env:
-          IMAGE: ${{ needs.target.outputs.image }}
-          REGISTRY_API: ${{ inputs.registry_api }}
-        run: |
-          echo "host=${IMAGE%%/*}" >> "${GITHUB_OUTPUT}"
-          echo "api=${REGISTRY_API:-https://${IMAGE%%/*}/api/v2.0}" >> "${GITHUB_OUTPUT}"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          registry: ${{ steps.registry.outputs.host }}
+          registry: ${{ needs.target.outputs.registry }}
           username: ${{ secrets.REGISTRY_USERNAME }}
           password: ${{ secrets.REGISTRY_TOKEN }}
       # network=host: builds can reach registries on the runner's localhost (used when testing with act).
@@ -259,7 +252,7 @@ jobs:
       - name: Reuse an image of this commit
         id: existing
         env:
-          API: ${{ steps.registry.outputs.api }}
+          API: ${{ needs.target.outputs.registry_api }}
           SHA: ${{ needs.target.outputs.sha }}
           TAG: ${{ needs.target.outputs.tag }}
           TARGET: ${{ needs.target.outputs.image }}
@@ -289,6 +282,7 @@ jobs:
               path="${TARGET#*/}"
               repository="${path#*/}"
               echo "Copying ${image}:${TAG} to ${TARGET} within Harbor"
+              # Harbor wants a / inside a repository name encoded twice: %2F, then its % as %25.
               curl --fail-with-body -sS --max-time 300 -u "${REGISTRY_USERNAME}:${REGISTRY_TOKEN}" -X POST \
                 "${API}/projects/${path%%/*}/repositories/${repository//\//%252F}/artifacts?from=${image#*/}:${TAG}"
               echo "reused=true" >> "${GITHUB_OUTPUT}"
@@ -331,7 +325,6 @@ jobs:
       - name: Write the image tag into the deployment repository
         env:
           REPO_URL: ${{ inputs.config_repo }}
-          REPO_BRANCH: ${{ inputs.config_branch }}
           REPO_TOKEN: ${{ secrets.REPOSITORY_TOKEN }}
           FILE: ${{ needs.target.outputs.kustomization }}
           IMAGE_NAME: ${{ inputs.kustomize_image_name }}
@@ -339,7 +332,7 @@ jobs:
         run: |
           url="${REPO_URL}"
           [[ "${url}" == https://* ]] && url="https://git:${REPO_TOKEN}@${url#https://}"
-          git clone --quiet --depth 1 --branch "${REPO_BRANCH}" "${url}" "${RUNNER_TEMP}/deployment"
+          git clone --quiet --depth 1 "${url}" "${RUNNER_TEMP}/deployment"
           cd "${RUNNER_TEMP}/deployment"
 
           old_tag="$(yq '.images[] | select(.name == env(IMAGE_NAME)).newTag' "${FILE}")"
@@ -354,7 +347,7 @@ jobs:
           git commit --quiet -am "[CI] Update ${IMAGE_NAME} in ${FILE} from '${old_tag}' to '${NEW_TAG}'"
           # Several apps push to the deployment repository; one may push between our pull and push.
           for attempt in 1 2 3; do
-            git pull --quiet --rebase origin "${REPO_BRANCH}" && git push --quiet origin "HEAD:${REPO_BRANCH}" && break
+            git pull --quiet --rebase && git push --quiet origin HEAD && break
             (( attempt < 3 )) || exit 1
             echo "Push rejected, retrying."
             sleep 5

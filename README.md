@@ -23,42 +23,13 @@ Without an environment (pull requests) only lint and test run.
 
 ## Usage
 
-`.github/workflows/deploy.yaml` of an app (push to master deploys DEV, INT/PROD by hand):
+An app calls the workflow from two files; decidim-zuerich's are the reference:
 
-```yaml
-on:
-  push:
-    branches: [master]
-  workflow_dispatch:
-    inputs:
-      environment: { type: choice, options: [dev, int, prod], default: dev }
-      ref: { type: string, default: '' }
-      lint_and_test: { type: boolean, default: true }
+- [`deploy.yaml`](https://github.com/puzzle/decidim-zuerich/blob/master/.github/workflows/deploy.yaml):
+  a push to master deploys DEV; INT and PROD are deployed by hand.
+- [`test-on-pr.yaml`](https://github.com/puzzle/decidim-zuerich/blob/master/.github/workflows/test-on-pr.yaml):
+  lint and test on pull requests.
 
-concurrency:
-  group: deploy-${{ inputs.environment || 'dev' }}
-  cancel-in-progress: false
-
-jobs:
-  deploy:
-    uses: puzzle/github-actions-ruby/.github/workflows/pipeline.yaml@v1
-    with:
-      environment: ${{ inputs.environment || 'dev' }}
-      ref: ${{ inputs.ref }}
-      lint_and_test: ${{ github.event_name == 'push' || inputs.lint_and_test }}
-      image: harbor.puzzle.ch/decidim/stzh-{environment}-rails
-      kustomization: deployments/pitc-decidim-stzh-{environment}/kustomization.yaml
-      config_repo: https://gitlab.puzzle.ch/pitc_ruby/deployments/decidim.git
-      setup_command: bundle exec rails db:create db:migrate data:migrate
-    secrets:
-      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
-      REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
-      REPOSITORY_TOKEN: ${{ secrets.REPOSITORY_TOKEN }}
-      DEPENDENCY_TRACK_URL: ${{ secrets.DEPENDENCY_TRACK_URL }}
-      DEPENDENCY_TRACK_API_KEY: ${{ secrets.DEPENDENCY_TRACK_API_KEY }}
-```
-
-Pull requests: the same `uses:` without `environment`, secrets or deployment inputs.
 Pass secrets by name: `secrets: inherit` does not cross organizations.
 
 The Decidim apps ([decidim-zuerich](https://github.com/puzzle/decidim-zuerich),

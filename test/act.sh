@@ -14,6 +14,7 @@ callers="${CALLERS:-$(cd "${root}/../decidim/stzh/deployment-strategy/.github/wo
 work="$(mktemp -d /tmp/act-pipeline.XXXXXX)"
 registry=localhost:5000
 failures=0
+scenarios=0
 
 cleanup() {
   [[ -n "${mock_pid:-}" ]] && kill "${mock_pid}" 2>/dev/null
@@ -22,14 +23,16 @@ cleanup() {
 trap cleanup EXIT
 
 act_in() { # <dir> <event> <event json> [act args...]: act with the shared workflow and checkout mapped to local folders
-  local dir="$1" event="$2" payload="$3"
+  local dir="$1" event="$2" payload="$3" status=0
   shift 3
   echo "${payload}" > "${work}/event.json"
   (cd "${dir}" && act "${event}" --eventpath "${work}/event.json" --bind --pull=false \
     --local-repository "puzzle/github-actions-ruby@v1=${root}" \
     --local-repository "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1=${root}/test/checkout" \
     -P ubuntu-latest=catthehacker/ubuntu:act-24.04 -P ubuntu-24.04=catthehacker/ubuntu:act-24.04 \
-    "$@") > "${work}/act.log" 2>&1
+    "$@") > "${work}/act.log" 2>&1 || status=$?
+  cp "${work}/act.log" "${work}/${scenarios}.log"  # kept per scenario
+  return "${status}"
 }
 act_run() { # <event> <event json> [act args...]: act in the fixture app
   local event="$1" payload="$2" status=0
@@ -63,9 +66,9 @@ check() { # <description> <command...>
     failures=$((failures + 1))
   fi
 }
-scenario() { echo; echo "## $1"; }
-ran() { grep -q "$1" "${work}/act.log"; }
-not_ran() { ! grep -q "⭐ Run Main $1" "${work}/act.log"; }
+scenario() { scenarios=$((scenarios + 1)); echo; echo "## ${scenarios}. $1"; }
+ran() { grep -qF "$1" "${work}/act.log"; }
+not_ran() { ! grep -qF "⭐ Run Main $1" "${work}/act.log"; }
 succeeded() { grep -q '🏁  Job succeeded' "${work}/act.log" && ! grep -q '🏁  Job failed' "${work}/act.log"; }
 
 # Registry, API mock and the deployment repository
@@ -109,7 +112,6 @@ echo "Fixture: master ${sha}, feature/x ${feature_sha}; logs in ${work}"
 scenario 'Push to master: lint, test, build and deploy to DEV'
 act_run push "$(jq -n --arg s "${sha}" \
   '{ref: "refs/heads/master", after: $s, repository: {default_branch: "master"}, head_commit: {message: "Fixture app"}}')" || true
-cp "${work}/act.log" "${work}/1-push.log"
 check 'run succeeded' succeeded
 check 'lint passed' ran '✅  Success - Main bundle exec rubocop --format github'
 check 'tests passed' ran '✅  Success - Main Run tests'
@@ -119,7 +121,6 @@ check 'SBOM uploaded as dev, with the gems' grep -q '^bom fixture-app dev gems=y
 
 scenario 'Deploy the same commit to INT: copied within Harbor, not rebuilt'
 dispatch int '' true || true
-cp "${work}/act.log" "${work}/2-int.log"
 check 'run succeeded' succeeded
 check 'Harbor copied dev to int' grep -q "copy decidim/fixture-dev-rails:git-${sha} -> ${registry}/decidim/fixture-int-rails:git-${sha}: 0" "${work}/mock.log"
 check 'not rebuilt' not_ran docker/build-push-action
@@ -129,17 +130,17 @@ check 'INT deploys the commit' test "$(deployed int)" == "git-${sha}"
 scenario 'Deploy INT again: image exists, tag unchanged'
 commits_before="$(git -C "${work}/deployments.git" rev-list --count main)"
 dispatch int "${sha:0:8}" false || true
-cp "${work}/act.log" "${work}/3-int-again.log"
 check 'run succeeded' succeeded
 check 'image found in int' ran "fixture-int-rails:git-${sha} already exists"
-check 'lint and test skipped' bash -c "! grep -q '⭐ Run Main bundle exec rubocop' '${work}/act.log' && ! grep -q '⭐ Run Main Run tests' '${work}/act.log'"
+check 'lint skipped' not_ran 'bundle exec rubocop'
+check 'tests skipped' not_ran 'Run tests'
 check 'no new deployment commit' test "$(git -C "${work}/deployments.git" rev-list --count main)" == "${commits_before}"
 
 scenario 'Deploy a feature branch to PROD: refused'
 dispatch prod feature/x true || true
-cp "${work}/act.log" "${work}/4-prod-feature.log"
-check 'guard refused' ran "prod is only deployed from master or a hotfix/\* branch; ${feature_sha} is on neither"
-check 'nothing built or copied' bash -c "! grep -q 'fixture-prod' '${work}/mock.log' && ! grep -q '⭐ Run Main docker/' '${work}/act.log'"
+check 'guard refused' ran "prod is only deployed from master or a hotfix/* branch; ${feature_sha} is on neither"
+check 'nothing copied' bash -c "! grep -q 'fixture-prod' '${work}/mock.log'"
+check 'nothing built' not_ran docker/
 check 'PROD unchanged' test "$(deployed prod)" == 'initial'
 
 scenario 'Deploy an unknown ref: refused'
@@ -148,7 +149,6 @@ check 'guard refused' ran 'does-not-exist is neither a commit, a tag nor a branc
 
 scenario 'Deploy to PROD with failing tests: image copied, tag not written'
 TEST_COMMAND='exit 1' dispatch prod master true || true
-cp "${work}/act.log" "${work}/5-prod-failing-tests.log"
 check 'tests failed' ran '❌  Failure - Main Run tests'
 check 'tag not written' not_ran 'Write the image tag'
 check 'no SBOM uploaded' not_ran 'Upload the SBOM'
@@ -156,7 +156,6 @@ check 'PROD unchanged' test "$(deployed prod)" == 'initial'
 
 scenario 'Deploy to PROD without lint and test: tag written'
 TEST_COMMAND='exit 1' dispatch prod master false || true
-cp "${work}/act.log" "${work}/6-prod.log"
 check 'run succeeded' succeeded
 check 'PROD deploys the commit' test "$(deployed prod)" == "git-${sha}"
 check 'SBOM uploaded as prod' grep -q '^bom fixture-app prod gems=yes$' "${work}/mock.log"
@@ -167,7 +166,6 @@ git -C "${work}/app" switch -qc hotfix/y "${sha}" && git -C "${work}/app" commit
   && git -C "${work}/app" update-ref refs/remotes/origin/hotfix/y hotfix/y && git -C "${work}/app" switch -q master
 hotfix_sha="$(git -C "${work}/app" rev-parse hotfix/y)"
 dispatch prod hotfix/y true || true
-cp "${work}/act.log" "${work}/7-prod-hotfix.log"
 check 'run succeeded' succeeded
 check 'lint and tests checked out the hotfix' bash -c "grep -q '/lint *\].*checked out ${hotfix_sha}' '${work}/act.log' && grep -q '/test *\].*checked out ${hotfix_sha}' '${work}/act.log'"
 check 'image of the hotfix built' in_registry prod "git-${hotfix_sha}"
@@ -185,7 +183,6 @@ with_tag() { # <tag> <dispatch args...>: dispatch with the caller's image_tag se
 
 scenario 'Deploy with a version as image tag: built and deployed under that tag'
 with_tag 1.0.0 dev master false
-cp "${work}/act.log" "${work}/8-version.log"
 check 'run succeeded' succeeded
 check 'image built as 1.0.0' in_registry dev 1.0.0
 check 'DEV deploys 1.0.0' test "$(deployed dev)" == '1.0.0'
@@ -198,7 +195,6 @@ check 'INT deploys 1.0.0' test "$(deployed int)" == '1.0.0'
 
 scenario 'Deploy another commit with the same version: refused'
 with_tag 1.0.0 dev hotfix/y false
-cp "${work}/act.log" "${work}/8-version-reused.log"
 check 'refused' ran "fixture-dev-rails:1.0.0 exists but was built from ${sha}, not ${hotfix_sha}"
 check 'nothing built' not_ran docker/build-push-action
 check 'tag not written' not_ran 'Write the image tag'
@@ -212,7 +208,6 @@ EOF
 chmod +x "${work}/deployments.git/hooks/pre-receive"
 touch "${work}/reject-push-once"
 dispatch dev hotfix/y false || true
-cp "${work}/act.log" "${work}/9-push-retry.log"
 check 'run succeeded' succeeded
 check 'first push rejected' test ! -e "${work}/reject-push-once"
 check 'push retried' ran 'Push rejected, retrying.'
@@ -221,11 +216,11 @@ check 'DEV deploys the hotfix' test "$(deployed dev)" == "git-${hotfix_sha}"
 scenario 'Pull request: only lint and test'
 act_run pull_request "$(jq -n '{pull_request: {head: {ref: "feature/x"}, base: {ref: "master"}}, repository: {default_branch: "master"}}')" \
   --workflows .github/workflows/test-on-pr.yaml || true
-cp "${work}/act.log" "${work}/10-pr.log"
 check 'run succeeded' succeeded
 check 'lint passed' ran '✅  Success - Main bundle exec rubocop --format github'
 check 'tests passed' ran '✅  Success - Main Run tests'
-check 'nothing built or deployed' bash -c "! grep -q '⭐ Run Main Determine' '${work}/act.log' && ! grep -q '⭐ Run Main docker/' '${work}/act.log'"
+check 'no deployment target resolved' not_ran 'Determine the commit'
+check 'nothing built' not_ran docker/
 check 'no SBOM uploaded' not_ran 'Upload the SBOM'
 
 for app in "$@"; do
@@ -235,7 +230,6 @@ for app in "$@"; do
   rsync -a --exclude .bundle --exclude vendor/bundle --exclude node_modules --exclude tmp --exclude log --exclude public/packs "${app}/" "${copy}/"
   act_in "${copy}" pull_request '{"pull_request": {"head": {"ref": "x"}, "base": {"ref": "master"}}, "repository": {"default_branch": "master"}}' \
     --workflows .github/workflows/test-on-pr.yaml || true
-  cp "${work}/act.log" "${work}/app-${name}.log"
   check 'lint passed' ran '✅  Success - Main bundle exec rubocop --format github'
   check 'tests passed' ran '✅  Success - Main Run tests'
 done
